@@ -15,15 +15,59 @@
 #include <iterator>
 #include <sstream>
 #include <cstdio>
+#include <set>
 
 using namespace zipper;
 LIBCOMBINE_CPP_NAMESPACE_USE
+
+namespace
+{
+
+int hexValue(char c)
+{
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+// percent-decodes the given location (e.g., "my%20file.txt" becomes
+// "my file.txt"), leaving any invalid percent-encoding as is
+std::string percentDecode(const std::string &location)
+{
+  std::string res;
+  res.reserve(location.size());
+
+  for (size_t i = 0; i < location.size(); ++i)
+  {
+    if (location[i] == '%' && i + 2 < location.size())
+    {
+      int high = hexValue(location[i + 1]);
+      int low = hexValue(location[i + 2]);
+
+      if (high >= 0 && low >= 0)
+      {
+        res += static_cast<char>(high * 16 + low);
+        i += 2;
+        continue;
+      }
+    }
+
+    res += location[i];
+  }
+
+  return res;
+}
+
+}
 
 CombineArchive::CombineArchive()
   : mpManifest(NULL)
   , mMap()
   , mMetadataMap()
   , mpUnzipper(NULL)
+  , mpArchiveEntry(NULL)
+  , mArchiveEntryIndex(0)
   , mTempFiles()
 {
 }
@@ -95,7 +139,9 @@ CombineArchive::initializeFromUnzipper(
     if (current->getLocation() != ".")
       continue;
 
-    delete mpManifest->removeContent(i);
+    // keep track of the entry, so that it can be added back when writing
+    mpArchiveEntry = mpManifest->removeContent(i);
+    mArchiveEntryIndex = i;
     break;
   }
   mMap.erase("manifest.xml");
@@ -202,6 +248,14 @@ bool CombineArchive::cleanUp()
     mpManifest = NULL;
   }
 
+  if (mpArchiveEntry != NULL)
+  {
+    delete mpArchiveEntry;
+    mpArchiveEntry = NULL;
+  }
+
+  mArchiveEntryIndex = 0;
+
   for(std::vector<std::string>::iterator it = mTempFiles.begin(); 
       it != mTempFiles.end(); ++it)
   {
@@ -249,6 +303,8 @@ CombineArchive::addMetadataToArchive(OmexDescription& desc, Zipper *zipper)
 bool CombineArchive::writeToZipper(Zipper &zipper)
 {
   unsigned int numContents = mpManifest->getNumContents();
+  bool hasArchiveEntry = false;
+  std::set<std::string> zipEntryNames;
 
   // add all files
   for(unsigned int i = 0; i < numContents; ++i)
@@ -258,6 +314,7 @@ bool CombineArchive::writeToZipper(Zipper &zipper)
     if (targetName == ".")
     {
       // skip manifest for now (will be generated below)
+      hasArchiveEntry = true;
       continue;
     }
 
@@ -277,24 +334,37 @@ bool CombineArchive::writeToZipper(Zipper &zipper)
       continue;
     }
 
-    if (sourceFile.find("unzipper://") == 0)
+    // a file that comes from the archive this instance was initialized from
+    // keeps the name of its entry in that archive (e.g., "my file.txt" for a
+    // "my%20file.txt" location)
+    bool isFromUnzipper = sourceFile.find("unzipper://") == 0;
+    std::string zipEntryName = isFromUnzipper
+      ? sourceFile.substr(std::string("unzipper://").length())
+      : targetName;
+
+    if (!zipEntryNames.insert(zipEntryName).second)
     {
-      // the file comes from the archive this instance was initialized from,
-      // so read it from memory rather than from the disc
+      // skip a file that has already been added (e.g., because different
+      // locations, like "./file.txt" and "file.txt", refer to it)
+      continue;
+    }
+
+    if (isFromUnzipper)
+    {
+      // read the file from memory rather than from the disc
       std::vector<unsigned char> contents;
 
       if (mpUnzipper != NULL)
-        mpUnzipper->extractEntryToMemory(
-          sourceFile.substr(std::string("unzipper://").length()), contents);
+        mpUnzipper->extractEntryToMemory(zipEntryName, contents);
 
       std::istringstream in(std::string(contents.begin(), contents.end()),
                             std::ios::binary);
-      zipper.add(in, targetName);
+      zipper.add(in, zipEntryName);
     }
     else
     {
       std::ifstream in(sourceFile.c_str(), std::ios::binary);
-      zipper.add(in, targetName);
+      zipper.add(in, zipEntryName);
       in.close();
     }
   }
@@ -312,11 +382,24 @@ bool CombineArchive::writeToZipper(Zipper &zipper)
     addMetadataToArchive(it->second, &zipper);
   }
 
+  // temporarily add back the entry for the archive itself, if it was removed
+  // when this archive was initialized and the manifest doesn't have one
+  bool addArchiveEntry = mpArchiveEntry != NULL && !hasArchiveEntry;
+  unsigned int archiveEntryIndex =
+    mArchiveEntryIndex < numContents ? mArchiveEntryIndex : numContents;
+
+  if (addArchiveEntry)
+    mpManifest->getListOfContents()->insert((int) archiveEntryIndex,
+                                            mpArchiveEntry);
+
   // add manifest
   std::stringstream str; str << writeOMEXToStdString(mpManifest);
   zipper.add(str, "manifest.xml");
 
   // remove additional entries added 
+  if (addArchiveEntry)
+    delete mpManifest->removeContent(archiveEntryIndex);
+
   while (numContents != mpManifest->getNumContents())
     delete mpManifest->removeContent(numContents);
 
@@ -367,20 +450,32 @@ bool CombineArchive::writeToBuffer(std::vector<unsigned char> &buffer)
 std::map<std::string, std::string>::iterator
 CombineArchive::mapIterator(const std::string &name)
 {
-  std::map<std::string, std::string>::iterator it = mMap.find(name);
-  if (it == mMap.end()) 
+  std::vector<std::string> names(1, name);
+
+  if (name.find("./") == 0)
+    names.push_back(name.substr(2));
+  else if (name.find("/") == 0)
+    names.push_back(name.substr(1));
+
+  for (std::vector<std::string>::iterator nameIt = names.begin();
+       nameIt != names.end(); ++nameIt)
   {
-    if (name.find("./") == 0)
-      it = mMap.find(name.substr(2));
-    if (it == mMap.end())
+    std::string decodedName = percentDecode(*nameIt);
+    std::map<std::string, std::string>::iterator it;
+
+    if (decodedName != *nameIt)
     {
-      if (name.find("/") == 0)
-        it = mMap.find(name.substr(1));
-      if (it == mMap.end())
-        return mMap.end();
+      it = mMap.find(decodedName);
+      if (it != mMap.end())
+        return it;
     }
+
+    it = mMap.find(*nameIt);
+    if (it != mMap.end())
+      return it;
   }
-  return it;
+
+  return mMap.end();
 }
 
 bool

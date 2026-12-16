@@ -380,3 +380,207 @@ TEST_CASE("a manifest is always written in the omex namespace", "[combine]")
 
   delete manifest;
 }
+
+namespace
+{
+
+std::vector<unsigned char> createArchive(const std::string& manifest,
+                                         const std::vector<std::pair<std::string, std::string> >& files)
+{
+  std::vector<unsigned char> buffer;
+
+  {
+    Zipper zipper(buffer);
+    std::istringstream manifestStream(manifest);
+
+    zipper.add(manifestStream, "manifest.xml");
+
+    for (size_t i = 0; i < files.size(); ++i)
+    {
+      std::istringstream fileStream(files[i].second);
+
+      zipper.add(fileStream, files[i].first);
+    }
+
+    zipper.close();
+  }
+
+  return buffer;
+}
+
+std::vector<std::string> zipEntryNames(std::vector<unsigned char>& buffer)
+{
+  std::vector<std::string> res;
+  Unzipper unzipper(buffer);
+  std::vector<ZipEntry> entries = unzipper.entries();
+
+  for (size_t i = 0; i < entries.size(); ++i)
+    res.push_back(entries[i].name);
+
+  unzipper.close();
+
+  return res;
+}
+
+std::string zipEntryContents(std::vector<unsigned char>& buffer, const std::string& name)
+{
+  std::vector<unsigned char> contents;
+  Unzipper unzipper(buffer);
+
+  unzipper.extractEntryToMemory(name, contents);
+  unzipper.close();
+
+  return std::string(contents.begin(), contents.end());
+}
+
+}
+
+SCENARIO("writing an archive keeps its entries", "[combine]")
+{
+  GIVEN("an archive with an entry for itself")
+  {
+    std::vector<unsigned char> original = createArchive(
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+      "<omexManifest xmlns=\"http://identifiers.org/combine.specifications/omex-manifest\">"
+      "<content location=\"./file.txt\" format=\"http://purl.org/NET/mediatypes/text/plain\"/>"
+      "<content location=\".\" format=\"http://identifiers.org/combine.specifications/omex\"/>"
+      "</omexManifest>",
+      std::vector<std::pair<std::string, std::string> >(1, std::make_pair("file.txt", "file")));
+    CombineArchive archive;
+    REQUIRE(archive.initializeFromBuffer(original, true) == true);
+
+    THEN("that entry is not one of its entries")
+    {
+      REQUIRE(archive.getNumEntries() == 1);
+      REQUIRE(archive.getEntryByLocation(".") == NULL);
+    }
+
+    WHEN("it is written to a buffer")
+    {
+      std::vector<unsigned char> buffer;
+      REQUIRE(archive.writeToBuffer(buffer) == true);
+
+      THEN("its manifest still has that entry, at the same position")
+      {
+        std::string manifest = zipEntryContents(buffer, "manifest.xml");
+        size_t fileIndex = manifest.find("location=\"./file.txt\"");
+        size_t archiveIndex = manifest.find("location=\".\"");
+
+        REQUIRE(fileIndex != std::string::npos);
+        REQUIRE(archiveIndex != std::string::npos);
+        REQUIRE(fileIndex < archiveIndex);
+        REQUIRE(archive.getNumEntries() == 1);
+      }
+    }
+  }
+
+  GIVEN("a new archive")
+  {
+    CombineArchive archive;
+    archive.addFile(getTestFile("test-data/BorisEJB.xml"),
+                    "./model/BorisEJB.xml",
+                    "http://identifiers.org/combine.specifications/sbml");
+
+    WHEN("it is written to a buffer")
+    {
+      std::vector<unsigned char> buffer;
+      REQUIRE(archive.writeToBuffer(buffer) == true);
+
+      THEN("its manifest has no entry for the archive itself")
+      {
+        REQUIRE(zipEntryContents(buffer, "manifest.xml").find("location=\".\"") == std::string::npos);
+      }
+    }
+  }
+
+  GIVEN("an archive with percent-encoded locations")
+  {
+    std::vector<std::pair<std::string, std::string> > files;
+    files.push_back(std::make_pair("my file.txt", "decoded"));
+    files.push_back(std::make_pair("my%20file.txt", "not decoded"));
+    files.push_back(std::make_pair("other%20file.txt", "other"));
+
+    std::vector<unsigned char> original = createArchive(
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+      "<omexManifest xmlns=\"http://identifiers.org/combine.specifications/omex-manifest\">"
+      "<content location=\"./my%20file.txt\" format=\"http://purl.org/NET/mediatypes/text/plain\"/>"
+      "<content location=\"./my%2520file.txt\" format=\"http://purl.org/NET/mediatypes/text/plain\"/>"
+      "<content location=\"./other%20file.txt\" format=\"http://purl.org/NET/mediatypes/text/plain\"/>"
+      "</omexManifest>",
+      files);
+    CombineArchive archive;
+    REQUIRE(archive.initializeFromBuffer(original, true) == true);
+
+    THEN("a location refers to the entry named after its decoded version, if any")
+    {
+      REQUIRE(archive.extractEntryToString("./my%20file.txt") == "decoded");
+      REQUIRE(archive.extractEntryToString("./my%2520file.txt") == "not decoded");
+      REQUIRE(archive.extractEntryToString("./other%20file.txt") == "other");
+    }
+
+    WHEN("it is written to a buffer")
+    {
+      std::vector<unsigned char> buffer;
+      REQUIRE(archive.writeToBuffer(buffer) == true);
+
+      THEN("its entries keep their name and contents")
+      {
+        std::vector<std::string> names = zipEntryNames(buffer);
+
+        REQUIRE(names.size() == 4);
+        REQUIRE(names[0] == "my file.txt");
+        REQUIRE(names[1] == "my%20file.txt");
+        REQUIRE(names[2] == "other%20file.txt");
+        REQUIRE(names[3] == "manifest.xml");
+        REQUIRE(zipEntryContents(buffer, "my file.txt") == "decoded");
+        REQUIRE(zipEntryContents(buffer, "my%20file.txt") == "not decoded");
+        REQUIRE(zipEntryContents(buffer, "other%20file.txt") == "other");
+      }
+    }
+  }
+
+  GIVEN("an archive with different locations for the same entry")
+  {
+    std::vector<unsigned char> original = createArchive(
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+      "<omexManifest xmlns=\"http://identifiers.org/combine.specifications/omex-manifest\">"
+      "<content location=\"./file.txt\" format=\"http://purl.org/NET/mediatypes/text/plain\"/>"
+      "<content location=\"file.txt\" format=\"http://purl.org/NET/mediatypes/text/plain\"/>"
+      "<content location=\"./my%20file.txt\" format=\"http://purl.org/NET/mediatypes/text/plain\"/>"
+      "<content location=\"./my file.txt\" format=\"http://purl.org/NET/mediatypes/text/plain\"/>"
+      "</omexManifest>",
+      std::vector<std::pair<std::string, std::string> >(
+        1, std::make_pair("file.txt", "file")));
+    std::vector<unsigned char> withMyFile;
+    {
+      std::vector<std::pair<std::string, std::string> > files;
+      files.push_back(std::make_pair("file.txt", "file"));
+      files.push_back(std::make_pair("my file.txt", "my file"));
+      withMyFile = createArchive(zipEntryContents(original, "manifest.xml"), files);
+    }
+    CombineArchive archive;
+    REQUIRE(archive.initializeFromBuffer(withMyFile, true) == true);
+
+    WHEN("it is written to a buffer")
+    {
+      std::vector<unsigned char> buffer;
+      REQUIRE(archive.writeToBuffer(buffer) == true);
+
+      THEN("each entry is written once and the manifest keeps all the locations")
+      {
+        std::vector<std::string> names = zipEntryNames(buffer);
+
+        REQUIRE(names.size() == 3);
+        REQUIRE(names[0] == "file.txt");
+        REQUIRE(names[1] == "my file.txt");
+        REQUIRE(names[2] == "manifest.xml");
+        REQUIRE(zipEntryContents(buffer, "file.txt") == "file");
+        REQUIRE(zipEntryContents(buffer, "my file.txt") == "my file");
+
+        CombineArchive second;
+        REQUIRE(second.initializeFromBuffer(buffer, true) == true);
+        REQUIRE(second.getNumEntries() == 4);
+      }
+    }
+  }
+}

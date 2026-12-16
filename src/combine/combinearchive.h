@@ -416,6 +416,15 @@ protected:
   zipper::Unzipper* mpUnzipper;
 
   /**
+   * the entry for the archive itself (i.e. with a "." location), if any, that
+   * was removed from the manifest when this archive was initialized, and its
+   * index in the manifest. It is added back to the manifest when this archive
+   * is written.
+   */
+  CaContent* mpArchiveEntry;
+  unsigned int mArchiveEntryIndex;
+
+  /**
    * a vector of temporary files that have been created in
    * the process of working on the archive. They will be deleted
    * automatically upon destruction of the instance.
@@ -450,7 +459,9 @@ protected:
   int addMetadataToArchive(OmexDescription& desc, zipper::Zipper* zipper);
 
   /**
-   * returns the map iterator for the given file.
+   * returns the map iterator for the given file. Since a location is a URI
+   * reference, its percent-decoded version is looked for first (e.g.,
+   * "my file.txt" for "my%20file.txt") and then the location itself.
    *
    * @param name the name that should be in the current map of files
    *
