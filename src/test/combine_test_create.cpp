@@ -260,3 +260,103 @@ TEST_CASE("don't trip over https", "[combine]")
   REQUIRE(KnownFormats::isFormat("copasi", "https://purl.org/NET/mediatypes/application/x-copasi"));
   REQUIRE(KnownFormats::isFormat("sbml", "https://identifiers.org/combine.specifications/sbml.level-2.version-1"));
 }
+
+SCENARIO("writing an archive to a buffer", "[combine]")
+{
+  GIVEN("an archive with no manifest")
+  {
+    CombineArchive archive;
+    std::vector<unsigned char> buffer(1, 'x');
+
+    THEN("it cannot be written to a buffer")
+    {
+      REQUIRE(archive.writeToBuffer(buffer) == false);
+      REQUIRE(buffer.empty());
+    }
+  }
+
+  GIVEN("a new archive with a file")
+  {
+    CombineArchive archive;
+    archive.addFile(getTestFile("test-data/BorisEJB.xml"),
+                    "./model/BorisEJB.xml",
+                    "http://identifiers.org/combine.specifications/sbml",
+                    true);
+
+    WHEN("it is written to a buffer")
+    {
+      int numContent = archive.getManifest()->getNumContents();
+      std::vector<unsigned char> buffer;
+      REQUIRE(archive.writeToBuffer(buffer) == true);
+      REQUIRE(!buffer.empty());
+      REQUIRE(numContent == archive.getManifest()->getNumContents());
+
+      THEN("it can be loaded from that buffer and the file is present")
+      {
+        CombineArchive second;
+        REQUIRE(second.initializeFromBuffer(buffer) == true);
+        REQUIRE(second.getManifest()->getNumContents() == 1);
+
+        CaContent* entry = second.getManifest()->getContent(0);
+        REQUIRE(entry->getLocation() == "./model/BorisEJB.xml");
+        REQUIRE(entry->isFormat("sbml"));
+        REQUIRE(entry->getMaster() == true);
+        REQUIRE(second.extractEntryToString("./model/BorisEJB.xml") ==
+                archive.extractEntryToString("./model/BorisEJB.xml"));
+      }
+    }
+  }
+
+  GIVEN("an archive initialized from a buffer")
+  {
+    std::ifstream file(getTestFile("test-data/Smith_2004.omex").c_str(), std::ios::binary);
+    std::vector<unsigned char> original((std::istreambuf_iterator<char>(file)),
+                                        std::istreambuf_iterator<char>());
+    CombineArchive archive;
+    REQUIRE(archive.initializeFromBuffer(original, true) == true);
+
+    WHEN("it is written to a buffer")
+    {
+      std::vector<unsigned char> buffer;
+      REQUIRE(archive.writeToBuffer(buffer) == true);
+
+      THEN("it can be loaded from that buffer and its entries are unchanged")
+      {
+        CombineArchive second;
+        REQUIRE(second.initializeFromBuffer(buffer, true) == true);
+        REQUIRE(second.getNumEntries() == archive.getNumEntries());
+
+        for (int i = 0; i < archive.getNumEntries(); ++i)
+        {
+          std::string location = archive.getEntry(i)->getLocation();
+          REQUIRE(second.getEntry(i)->getLocation() == location);
+          REQUIRE(second.getEntry(i)->getFormat() == archive.getEntry(i)->getFormat());
+          REQUIRE(second.getEntry(i)->getMaster() == archive.getEntry(i)->getMaster());
+          if (location != "./manifest.xml")
+            REQUIRE(!second.extractEntryToBuffer(location).empty());
+          REQUIRE(second.extractEntryToBuffer(location) == archive.extractEntryToBuffer(location));
+        }
+      }
+    }
+  }
+
+  GIVEN("an archive with zero sized entries initialized from a file")
+  {
+    CombineArchive archive;
+    REQUIRE(archive.initializeFromArchive(getTestFile("test-data/issue_59.omex")) == true);
+
+    WHEN("it is written to a buffer")
+    {
+      std::vector<unsigned char> buffer;
+      REQUIRE(archive.writeToBuffer(buffer) == true);
+
+      THEN("it can be loaded from that buffer and its zero sized entry is still present")
+      {
+        CombineArchive second;
+        REQUIRE(second.initializeFromBuffer(buffer) == true);
+        REQUIRE(second.getEntryByLocation("sim.sedml") != NULL);
+        REQUIRE(second.extractEntryToBuffer("sim.sedml").empty());
+      }
+    }
+  }
+}

@@ -246,20 +246,8 @@ CombineArchive::addMetadataToArchive(OmexDescription& desc, Zipper *zipper)
   return LIBCOMBINE_OPERATION_SUCCESS;
 }
 
-bool CombineArchive::writeToFile(const std::string &fileName)
+bool CombineArchive::writeToZipper(Zipper &zipper)
 {
-  if (mpManifest == NULL)
-    return false;
-
-  // if the file already exists remove it
-  if (zipper::checkFileExists(fileName))
-  {
-    std::remove(fileName.c_str());
-  }
-
-  Zipper zipper(fileName);
-  zipper.open();
-
   unsigned int numContents = mpManifest->getNumContents();
 
   // add all files
@@ -273,7 +261,8 @@ bool CombineArchive::writeToFile(const std::string &fileName)
       continue;
     }
 
-    const std::string& sourceFile = mMap[targetName];
+    std::map<std::string, std::string>::iterator it = mapIterator(targetName);
+    std::string sourceFile = it != mMap.end() ? it->second : std::string();
 
     if (targetName.find("./") == 0)
       targetName = targetName.substr(2);
@@ -281,9 +270,33 @@ bool CombineArchive::writeToFile(const std::string &fileName)
     if (targetName.find("/") == 0)
       targetName = targetName.substr(1);
 
-    std::ifstream in(sourceFile.c_str(), std::ios::binary);
-    zipper.add(in, targetName);
-    in.close();
+    if (targetName == "manifest.xml")
+    {
+      // skip any entry for the manifest itself (it is generated below and
+      // would otherwise be added twice)
+      continue;
+    }
+
+    if (sourceFile.find("unzipper://") == 0)
+    {
+      // the file comes from the archive this instance was initialized from,
+      // so read it from memory rather than from the disc
+      std::vector<unsigned char> contents;
+
+      if (mpUnzipper != NULL)
+        mpUnzipper->extractEntryToMemory(
+          sourceFile.substr(std::string("unzipper://").length()), contents);
+
+      std::istringstream in(std::string(contents.begin(), contents.end()),
+                            std::ios::binary);
+      zipper.add(in, targetName);
+    }
+    else
+    {
+      std::ifstream in(sourceFile.c_str(), std::ios::binary);
+      zipper.add(in, targetName);
+      in.close();
+    }
   }
 
   // add metadata elements
@@ -309,6 +322,46 @@ bool CombineArchive::writeToFile(const std::string &fileName)
 
   zipper.close();
   return true;
+}
+
+bool CombineArchive::writeToFile(const std::string &fileName)
+{
+  if (mpManifest == NULL)
+    return false;
+
+  // if the file already exists remove it
+  if (zipper::checkFileExists(fileName))
+  {
+    std::remove(fileName.c_str());
+  }
+
+  Zipper zipper(fileName);
+  zipper.open();
+
+  return writeToZipper(zipper);
+}
+
+bool CombineArchive::writeToBuffer(std::vector<unsigned char> &buffer)
+{
+  buffer.clear();
+
+  if (mpManifest == NULL)
+    return false;
+
+  try
+  {
+    // the buffer gets filled when the zipper is closed
+    Zipper zipper(buffer);
+
+    return writeToZipper(zipper);
+  }
+  catch (const std::exception&)
+  {
+    // something went wrong
+  }
+
+  buffer.clear();
+  return false;
 }
 
 std::map<std::string, std::string>::iterator

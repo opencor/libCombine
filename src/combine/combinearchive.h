@@ -349,6 +349,16 @@ public:
   bool cleanUp();
 
   /**
+   * writes the files, metadata, and manifest of this archive using the
+   * given zipper, which is closed afterwards.
+   *
+   * @param zipper the zipper to be used
+   *
+   * @return true, in case of success
+   */
+  bool writeToZipper(zipper::Zipper& zipper);
+
+  /**
    * writes the archive to the file
    *
    * @param fileName the filename
@@ -356,6 +366,16 @@ public:
    * @return true, in case of success
    */
   bool writeToFile(const std::string& fileName);
+
+  /**
+   * writes the archive to the buffer
+   *
+   * @param buffer the buffer, which is cleared first and remains empty in
+   *        case of failure
+   *
+   * @return true, in case of success
+   */
+  bool writeToBuffer(std::vector<unsigned char>& buffer);
 
   /**
    * returns the stream for the given name
