@@ -235,6 +235,7 @@ bool CombineArchive::cleanUp()
 {
   mMap.clear();
   mMetadataMap.clear();
+  mBuffers.clear();
 
   if (mpUnzipper != NULL)
   {
@@ -336,11 +337,24 @@ bool CombineArchive::writeToZipper(Zipper &zipper)
 
     // a file that comes from the archive this instance was initialized from
     // keeps the name of its entry in that archive (e.g., "my file.txt" for a
-    // "my%20file.txt" location)
-    bool isFromUnzipper = sourceFile.find("unzipper://") == 0;
-    std::string zipEntryName = isFromUnzipper
-      ? sourceFile.substr(std::string("unzipper://").length())
-      : targetName;
+    // "my%20file.txt" location), even if its contents were set since then
+    // (in which case its contents are kept in memory under that name)
+    std::string zipEntryName = targetName;
+
+    if (sourceFile.find("unzipper://") == 0)
+    {
+      zipEntryName = sourceFile.substr(std::string("unzipper://").length());
+    }
+    else if (sourceFile.find("memory://") == 0)
+    {
+      zipEntryName = sourceFile.substr(std::string("memory://").length());
+
+      if (zipEntryName.find("./") == 0)
+        zipEntryName = zipEntryName.substr(2);
+
+      if (zipEntryName.find("/") == 0)
+        zipEntryName = zipEntryName.substr(1);
+    }
 
     if (!zipEntryNames.insert(zipEntryName).second)
     {
@@ -349,13 +363,12 @@ bool CombineArchive::writeToZipper(Zipper &zipper)
       continue;
     }
 
-    if (isFromUnzipper)
+    if (sourceFile.find("unzipper://") == 0 || sourceFile.find("memory://") == 0)
     {
       // read the file from memory rather than from the disc
       std::vector<unsigned char> contents;
 
-      if (mpUnzipper != NULL)
-        mpUnzipper->extractEntryToMemory(zipEntryName, contents);
+      getContents(it, contents);
 
       std::istringstream in(std::string(contents.begin(), contents.end()),
                             std::ios::binary);
@@ -456,6 +469,8 @@ CombineArchive::mapIterator(const std::string &name)
     names.push_back(name.substr(2));
   else if (name.find("/") == 0)
     names.push_back(name.substr(1));
+  else
+    names.push_back("./" + name);
 
   for (std::vector<std::string>::iterator nameIt = names.begin();
        nameIt != names.end(); ++nameIt)
@@ -476,6 +491,47 @@ CombineArchive::mapIterator(const std::string &name)
   }
 
   return mMap.end();
+}
+
+bool
+CombineArchive::getContents(std::map<std::string, std::string>::iterator it,
+                            std::vector<unsigned char>& contents)
+{
+  contents.clear();
+
+  if (it == mMap.end())
+    return false;
+
+  const std::string& filename = it->second;
+
+  if (filename.find("memory://") == 0)
+  {
+    std::map<std::string, std::vector<unsigned char> >::const_iterator buffer =
+      mBuffers.find(filename.substr(std::string("memory://").length()));
+
+    if (buffer == mBuffers.end())
+      return false;
+
+    contents = buffer->second;
+    return true;
+  }
+
+  if (filename.find("unzipper://") == 0)
+  {
+    if (mpUnzipper == NULL)
+      return false;
+
+    return mpUnzipper->extractEntryToMemory(
+      filename.substr(std::string("unzipper://").length()), contents);
+  }
+
+  std::ifstream in(filename.c_str(), std::ios::binary);
+  if (!in.good())
+    return false;
+
+  contents.assign(std::istreambuf_iterator<char>(in),
+                  std::istreambuf_iterator<char>());
+  return true;
 }
 
 bool
@@ -500,6 +556,19 @@ CombineArchive::getStream(const std::string &name,
       std::remove(tempFile.c_str());
       return false;
     }
+
+    mTempFiles.push_back(tempFile);
+    filename = tempFile;
+  }
+  else if (filename.find("memory://") == 0)
+  {
+    std::vector<unsigned char> contents;
+    getContents(it, contents);
+    std::string tempFile = Util::getTempFilename();
+    std::ofstream tempStream(tempFile.c_str(), std::ios::out | std::ios::binary);
+    tempStream.write(reinterpret_cast<const char*>(contents.data()),
+                     static_cast<std::streamsize>(contents.size()));
+    tempStream.close();
 
     mTempFiles.push_back(tempFile);
     filename = tempFile;
@@ -691,15 +760,30 @@ CombineArchive::addFileFromBuffer(const std::vector<unsigned char> &buffer,
                                   const std::string &format,
                                   bool isMaster)
 {
-  std::string tempFilename = Util::getTempFilename();
-  mTempFiles.push_back(tempFilename);
+  // keep the buffer in memory rather than in a temporary file
+  mBuffers[targetName] = buffer;
 
-  std::ofstream out(tempFilename.c_str(), std::ios::out | std::ios::binary);
+  return addFile("memory://" + targetName, targetName, format, isMaster);
+}
 
-  std::copy(buffer.begin(), buffer.end(),
-            std::ostream_iterator<unsigned char>(out));
+bool
+CombineArchive::setEntryContents(const std::string &location,
+                                 const std::vector<unsigned char> &buffer)
+{
+  if (location == "." || getEntryByLocation(location) == NULL)
+    return false;
 
-  return addFile(tempFilename, targetName, format, isMaster);
+  // keep the new contents in memory under the name of the file that the
+  // location refers to, if any, so that the name of its entry is kept when
+  // writing this archive (and so that any other location that refers to the
+  // same file also gets the new contents)
+  std::map<std::string, std::string>::iterator it = mapIterator(location);
+  std::string name = it != mMap.end() ? it->first : location;
+
+  mBuffers[name] = buffer;
+  mMap[name] = "memory://" + name;
+
+  return true;
 }
 
 int
@@ -755,19 +839,8 @@ CombineArchive::extractEntryToString(const std::string& name)
 std::vector<unsigned char>
 CombineArchive::extractEntryToBuffer(const std::string& name)
 {
-  auto it = mapIterator(name);
-  if (it == mMap.end())
-    return {};
-
-  std::string filename = (*it).second;
-  if (filename.find("unzipper://") == 0)
-    filename = filename.substr(std::string("unzipper://").length());
-
-  if (mpUnzipper == NULL)
-    return {};
-
   std::vector<unsigned char> res;
-  mpUnzipper->extractEntryToMemory(filename, res);
+  getContents(mapIterator(name), res);
 
   return res;
 }

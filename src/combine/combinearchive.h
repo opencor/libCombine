@@ -120,7 +120,8 @@ public:
                bool isMaster = false);
 
   /**
-   * Adds the given buffer to the archive.
+   * Adds the given buffer to the archive. The buffer is kept in memory, i.e.
+   * no temporary file is created for it.
    *
    * @param buffer the buffer of the file to be added to the archive.
    * @param targetName the target name of the file in the archive
@@ -134,6 +135,20 @@ public:
                const std::string& targetName,
                const std::string& format,
                bool isMaster = false);
+
+  /**
+   * Sets the contents of the entry with the given location, keeping its entry
+   * in the manifest (and, for an archive that was initialized from an existing
+   * archive, the name of its entry in that archive).
+   *
+   * @param location the location of the entry, as listed in the manifest.
+   * @param buffer the new contents of the entry, which are kept in memory.
+   *
+   * @return boolean indicating success or failure (e.g., because there is no
+   *         entry with the given location)
+   */
+  bool setEntryContents(const std::string& location,
+                        const std::vector<unsigned char>& buffer);
 
   /**
    * Adds the given metadata to the list.
@@ -425,6 +440,13 @@ protected:
   unsigned int mArchiveEntryIndex;
 
   /**
+   * a map between the names of the files in this archive which contents are
+   * kept in memory (i.e. which file name in mMap is prefixed with
+   * "memory://") and their contents.
+   */
+  std::map<std::string, std::vector<unsigned char> > mBuffers;
+
+  /**
    * a vector of temporary files that have been created in
    * the process of working on the archive. They will be deleted
    * automatically upon destruction of the instance.
@@ -459,15 +481,28 @@ protected:
   int addMetadataToArchive(OmexDescription& desc, zipper::Zipper* zipper);
 
   /**
-   * returns the map iterator for the given file. Since a location is a URI
-   * reference, its percent-decoded version is looked for first (e.g.,
-   * "my file.txt" for "my%20file.txt") and then the location itself.
+   * returns the map iterator for the given file, with or without a leading
+   * "./" (e.g., "file.txt" for "./file.txt" and vice versa). Since a location
+   * is a URI reference, its percent-decoded version is looked for first
+   * (e.g., "my file.txt" for "my%20file.txt") and then the location itself.
    *
    * @param name the name that should be in the current map of files
    *
    * @return the map iterator
   */
   std::map<std::string, std::string>::iterator mapIterator(const std::string &name);
+
+  /**
+   * retrieves the contents of the given file, be it kept in memory, in the
+   * archive this instance was initialized from, or on the disc.
+   *
+   * @param it the map iterator for the file
+   * @param contents the contents of the file
+   *
+   * @return true if the contents could be retrieved, false otherwise
+   */
+  bool getContents(std::map<std::string, std::string>::iterator it,
+                   std::vector<unsigned char>& contents);
 };
 
 LIBCOMBINE_CPP_NAMESPACE_END

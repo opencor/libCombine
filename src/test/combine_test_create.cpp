@@ -584,3 +584,164 @@ SCENARIO("writing an archive keeps its entries", "[combine]")
     }
   }
 }
+
+namespace
+{
+
+class TestCombineArchive : public CombineArchive
+{
+public:
+  size_t getNumTempFiles() const
+  {
+    return mTempFiles.size();
+  }
+};
+
+std::vector<unsigned char> toBuffer(const std::string& contents)
+{
+  return std::vector<unsigned char>(contents.begin(), contents.end());
+}
+
+std::string toString(const std::vector<unsigned char>& buffer)
+{
+  return std::string(buffer.begin(), buffer.end());
+}
+
+}
+
+SCENARIO("adding a file from a buffer", "[combine]")
+{
+  GIVEN("a new archive to which a file is added from a buffer")
+  {
+    TestCombineArchive archive;
+    REQUIRE(archive.addFileFromBuffer(toBuffer("buffer"), "./file.txt",
+                                      "http://purl.org/NET/mediatypes/text/plain") == true);
+
+    THEN("the buffer is kept in memory and is the contents of the file")
+    {
+      REQUIRE(archive.getNumTempFiles() == 0);
+      REQUIRE(archive.getNumEntries() == 1);
+      REQUIRE(toString(archive.extractEntryToBuffer("./file.txt")) == "buffer");
+      REQUIRE(toString(archive.extractEntryToBuffer("file.txt")) == "buffer");
+      REQUIRE(archive.extractEntryToString("./file.txt") == "buffer");
+    }
+
+    WHEN("it is written to a buffer")
+    {
+      std::vector<unsigned char> buffer;
+      REQUIRE(archive.writeToBuffer(buffer) == true);
+
+      THEN("the file is written with its contents")
+      {
+        std::vector<std::string> names = zipEntryNames(buffer);
+
+        REQUIRE(names.size() == 2);
+        REQUIRE(names[0] == "file.txt");
+        REQUIRE(zipEntryContents(buffer, "file.txt") == "buffer");
+      }
+    }
+  }
+}
+
+SCENARIO("setting the contents of an entry", "[combine]")
+{
+  GIVEN("an archive with percent-encoded and different locations for the same entry")
+  {
+    std::vector<std::pair<std::string, std::string> > files;
+    files.push_back(std::make_pair("file.txt", "file"));
+    files.push_back(std::make_pair("my file.txt", "my file"));
+    files.push_back(std::make_pair("other.txt", "other"));
+
+    std::vector<unsigned char> original = createArchive(
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+      "<omexManifest xmlns=\"http://identifiers.org/combine.specifications/omex-manifest\">"
+      "<content location=\".\" format=\"http://identifiers.org/combine.specifications/omex\"/>"
+      "<content location=\"./file.txt\" format=\"http://purl.org/NET/mediatypes/text/plain\"/>"
+      "<content location=\"file.txt\" format=\"http://purl.org/NET/mediatypes/text/plain\"/>"
+      "<content location=\"./my%20file.txt\" format=\"http://purl.org/NET/mediatypes/text/plain\" master=\"true\"/>"
+      "<content location=\"./other.txt\" format=\"http://purl.org/NET/mediatypes/text/plain\"/>"
+      "</omexManifest>",
+      files);
+    TestCombineArchive archive;
+    REQUIRE(archive.initializeFromBuffer(original, true) == true);
+
+    THEN("the contents of an entry that is not in the manifest cannot be set")
+    {
+      REQUIRE(archive.setEntryContents("./unknown.txt", toBuffer("unknown")) == false);
+      REQUIRE(archive.setEntryContents(".", toBuffer("archive")) == false);
+      REQUIRE(archive.getNumEntries() == 4);
+    }
+
+    WHEN("the contents of some entries are set")
+    {
+      REQUIRE(archive.setEntryContents("file.txt", toBuffer("new file")) == true);
+      REQUIRE(archive.setEntryContents("./my%20file.txt", toBuffer("new my file")) == true);
+
+      THEN("the entries have their new contents, which are kept in memory, and the manifest is unchanged")
+      {
+        REQUIRE(archive.getNumTempFiles() == 0);
+        REQUIRE(archive.getNumEntries() == 4);
+        REQUIRE(toString(archive.extractEntryToBuffer("./file.txt")) == "new file");
+        REQUIRE(toString(archive.extractEntryToBuffer("file.txt")) == "new file");
+        REQUIRE(toString(archive.extractEntryToBuffer("./my%20file.txt")) == "new my file");
+        REQUIRE(toString(archive.extractEntryToBuffer("./other.txt")) == "other");
+        REQUIRE(archive.extractEntryToString("./my%20file.txt") == "new my file");
+        REQUIRE(archive.getMasterFile()->getLocation() == "./my%20file.txt");
+      }
+
+      AND_WHEN("it is written to a buffer")
+      {
+        std::vector<unsigned char> buffer;
+        REQUIRE(archive.writeToBuffer(buffer) == true);
+
+        THEN("the entries keep their name and have their new contents")
+        {
+          std::vector<std::string> names = zipEntryNames(buffer);
+
+          REQUIRE(names.size() == 4);
+          REQUIRE(names[0] == "file.txt");
+          REQUIRE(names[1] == "my file.txt");
+          REQUIRE(names[2] == "other.txt");
+          REQUIRE(names[3] == "manifest.xml");
+          REQUIRE(zipEntryContents(buffer, "file.txt") == "new file");
+          REQUIRE(zipEntryContents(buffer, "my file.txt") == "new my file");
+          REQUIRE(zipEntryContents(buffer, "other.txt") == "other");
+
+          CombineArchive second;
+          REQUIRE(second.initializeFromBuffer(buffer, true) == true);
+          REQUIRE(second.getNumEntries() == 4);
+          REQUIRE(second.getMasterFile()->getLocation() == "./my%20file.txt");
+          REQUIRE(zipEntryContents(buffer, "manifest.xml").find("location=\".\"") != std::string::npos);
+        }
+      }
+    }
+  }
+
+  GIVEN("a new archive with a file on the disc")
+  {
+    TestCombineArchive archive;
+    archive.addFile(getTestFile("test-data/BorisEJB.xml"),
+                    "./model/BorisEJB.xml",
+                    "http://identifiers.org/combine.specifications/sbml");
+
+    WHEN("the contents of the file are set")
+    {
+      REQUIRE(archive.setEntryContents("model/BorisEJB.xml", toBuffer("new model")) == true);
+
+      THEN("the file has its new contents and the original file is untouched")
+      {
+        REQUIRE(archive.getNumEntries() == 1);
+        REQUIRE(toString(archive.extractEntryToBuffer("./model/BorisEJB.xml")) == "new model");
+
+        std::ifstream original(getTestFile("test-data/BorisEJB.xml").c_str());
+        std::string originalContents((std::istreambuf_iterator<char>(original)),
+                                     std::istreambuf_iterator<char>());
+        REQUIRE(originalContents != "new model");
+
+        std::vector<unsigned char> buffer;
+        REQUIRE(archive.writeToBuffer(buffer) == true);
+        REQUIRE(zipEntryContents(buffer, "model/BorisEJB.xml") == "new model");
+      }
+    }
+  }
+}
