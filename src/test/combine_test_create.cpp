@@ -257,6 +257,13 @@ TEST_CASE("known format starts with purl", "[combine]")
   REQUIRE(KnownFormats::isFormat("copasi", KnownFormats::PURL_MEDIATYPES_URL + "application/x-copasi"));
 }
 
+TEST_CASE("json is a known format", "[combine]")
+{
+  REQUIRE(KnownFormats::lookupFormat("json") == "http://purl.org/NET/mediatypes/application/json");
+  REQUIRE(KnownFormats::guessFormat("simulation.json") == "http://purl.org/NET/mediatypes/application/json");
+  REQUIRE(KnownFormats::isFormat("json", "http://purl.org/NET/mediatypes/application/json"));
+}
+
 TEST_CASE("don't trip over https", "[combine]")
 {
   REQUIRE(KnownFormats::isFormat("copasi", "https://purl.org/NET/mediatypes/application/x-copasi"));

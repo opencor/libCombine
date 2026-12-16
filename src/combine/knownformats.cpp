@@ -249,6 +249,7 @@ KnownFormats::initializeMap()
     { "jpeg",{ "image/jpeg" } },
     { "jpg",{ "image/jpeg" } },
     { "js",{ "application/x-javascript" } },
+    { "json",{ "application/json" } },
     { "latex",{ "application/x-latex" } },
     { "lha",{ "application/octet-stream" } },
     { "lsf",{ "video/x-la-asf" } },
@@ -867,6 +868,13 @@ KnownFormats::initializeMap()
       "application/x-javascript",
     };
     result["js"] = std::vector<std::string>(temp, temp + 1);
+  }
+
+  {
+    std::string temp[] = {
+      "application/json",
+    };
+    result["json"] = std::vector<std::string>(temp, temp + 1);
   }
 
   {
