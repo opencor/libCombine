@@ -39,6 +39,7 @@
 #include <string>
 #include <list>
 #include <map>
+#include <set>
 #include <fstream>
 
 #include <omex/common/extern.h>
@@ -445,6 +446,12 @@ protected:
    * "memory://") and their contents.
    */
   std::map<std::string, std::vector<unsigned char> > mBuffers;
+
+  /**
+   * the names of the entries of the archive this instance was initialized
+   * from, which are kept as is when this archive is written.
+   */
+  std::set<std::string> mZipEntryNames;
 
   /**
    * a vector of temporary files that have been created in

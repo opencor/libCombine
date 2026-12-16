@@ -111,6 +111,7 @@ CombineArchive::initializeFromUnzipper(
        it != entries.end(); ++it)
   {
     mMap[(*it).name] = "unzipper://" + (*it).name;
+    mZipEntryNames.insert((*it).name);
   }
 
   if (mMap.find("manifest.xml") == mMap.end())
@@ -236,6 +237,7 @@ bool CombineArchive::cleanUp()
   mMap.clear();
   mMetadataMap.clear();
   mBuffers.clear();
+  mZipEntryNames.clear();
 
   if (mpUnzipper != NULL)
   {
@@ -338,22 +340,34 @@ bool CombineArchive::writeToZipper(Zipper &zipper)
     // a file that comes from the archive this instance was initialized from
     // keeps the name of its entry in that archive (e.g., "my file.txt" for a
     // "my%20file.txt" location), even if its contents were set since then
-    // (in which case its contents are kept in memory under that name)
+    // (in which case its contents are kept in memory under that name). Any
+    // other file is named after its percent-decoded location since a location
+    // is a URI reference while the name of an entry is a file name (e.g., "my
+    // file.txt" for a "my%20file.txt" location). An entry with no source (e.g.,
+    // a "%2E/" location) keeps its name as is, since decoding it could make it
+    // look like it refers to the archive itself (e.g., "./")
     std::string zipEntryName = targetName;
 
     if (sourceFile.find("unzipper://") == 0)
     {
       zipEntryName = sourceFile.substr(std::string("unzipper://").length());
     }
-    else if (sourceFile.find("memory://") == 0)
+    else
     {
-      zipEntryName = sourceFile.substr(std::string("memory://").length());
+      if (sourceFile.find("memory://") == 0)
+      {
+        zipEntryName = sourceFile.substr(std::string("memory://").length());
 
-      if (zipEntryName.find("./") == 0)
-        zipEntryName = zipEntryName.substr(2);
+        if (zipEntryName.find("./") == 0)
+          zipEntryName = zipEntryName.substr(2);
 
-      if (zipEntryName.find("/") == 0)
-        zipEntryName = zipEntryName.substr(1);
+        if (zipEntryName.find("/") == 0)
+          zipEntryName = zipEntryName.substr(1);
+      }
+
+      if (!sourceFile.empty()
+          && mZipEntryNames.find(zipEntryName) == mZipEntryNames.end())
+        zipEntryName = percentDecode(zipEntryName);
     }
 
     if (!zipEntryNames.insert(zipEntryName).second)

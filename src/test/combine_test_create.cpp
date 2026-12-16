@@ -752,3 +752,71 @@ SCENARIO("setting the contents of an entry", "[combine]")
     }
   }
 }
+
+SCENARIO("naming the entries of an archive", "[combine]")
+{
+  GIVEN("a new archive to which a file with a percent-encoded location is added")
+  {
+    CombineArchive archive;
+    REQUIRE(archive.addFileFromBuffer(toBuffer("my model"), "./my%20model.sedml",
+                                      KnownFormats::lookupFormat("sedml"), true) == true);
+
+    WHEN("it is written to a buffer")
+    {
+      std::vector<unsigned char> buffer;
+      REQUIRE(archive.writeToBuffer(buffer) == true);
+
+      THEN("the entry of the file is named after its decoded location, which the manifest keeps")
+      {
+        std::vector<std::string> names = zipEntryNames(buffer);
+
+        REQUIRE(names.size() == 2);
+        REQUIRE(names[0] == "my model.sedml");
+        REQUIRE(zipEntryContents(buffer, "my model.sedml") == "my model");
+
+        CombineArchive second;
+        REQUIRE(second.initializeFromBuffer(buffer, true) == true);
+        REQUIRE(second.getNumEntries() == 1);
+        REQUIRE(second.getEntry(0)->getLocation() == "./my%20model.sedml");
+        REQUIRE(second.getEntry(0)->getMaster() == true);
+        REQUIRE(toString(second.extractEntryToBuffer("./my%20model.sedml")) == "my model");
+      }
+    }
+  }
+
+  GIVEN("an archive with an entry named after a percent-encoded location")
+  {
+    std::vector<std::pair<std::string, std::string> > files;
+    files.push_back(std::make_pair("my%20file.txt", "my file"));
+
+    std::vector<unsigned char> original = createArchive(
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+      "<omexManifest xmlns=\"http://identifiers.org/combine.specifications/omex-manifest\">"
+      "<content location=\"./my%2520file.txt\" format=\"http://purl.org/NET/mediatypes/text/plain\"/>"
+      "</omexManifest>",
+      files);
+    CombineArchive archive;
+    REQUIRE(archive.initializeFromBuffer(original, true) == true);
+
+    WHEN("its contents are set, a file with a percent-encoded location is added, and it is written to a buffer")
+    {
+      REQUIRE(archive.setEntryContents("./my%2520file.txt", toBuffer("new my file")) == true);
+      REQUIRE(archive.addFileFromBuffer(toBuffer("new file"), "./new%20file.txt",
+                                        "http://purl.org/NET/mediatypes/text/plain") == true);
+
+      std::vector<unsigned char> buffer;
+      REQUIRE(archive.writeToBuffer(buffer) == true);
+
+      THEN("the existing entry keeps its name while the new one is named after its decoded location")
+      {
+        std::vector<std::string> names = zipEntryNames(buffer);
+
+        REQUIRE(names.size() == 3);
+        REQUIRE(names[0] == "my%20file.txt");
+        REQUIRE(names[1] == "new file.txt");
+        REQUIRE(zipEntryContents(buffer, "my%20file.txt") == "new my file");
+        REQUIRE(zipEntryContents(buffer, "new file.txt") == "new file");
+      }
+    }
+  }
+}
