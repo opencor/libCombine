@@ -7,6 +7,8 @@
 #include <combine/combinearchive.h>
 #include <combine/knownformats.h>
 #include <omex/CaOmexManifest.h>
+#include <omex/CaReader.h>
+#include <omex/CaWriter.h>
 
 #include <vector>
 #include <fstream>
@@ -324,6 +326,7 @@ SCENARIO("writing an archive to a buffer", "[combine]")
       {
         CombineArchive second;
         REQUIRE(second.initializeFromBuffer(buffer, true) == true);
+        REQUIRE(second.getManifest()->getNamespaces()->hasURI("https://identifiers.org/combine.specifications/omex-manifest"));
         REQUIRE(second.getNumEntries() == archive.getNumEntries());
 
         for (int i = 0; i < archive.getNumEntries(); ++i)
@@ -359,4 +362,21 @@ SCENARIO("writing an archive to a buffer", "[combine]")
       }
     }
   }
+}
+
+TEST_CASE("a manifest is always written in the omex namespace", "[combine]")
+{
+  CaOmexManifest* manifest = readOMEXFromString(
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+    "<omexManifest>"
+    "<content location=\"model.xml\" format=\"http://identifiers.org/combine.specifications/sbml\"/>"
+    "</omexManifest>");
+
+  REQUIRE(manifest != NULL);
+  REQUIRE(manifest->getNumContents() == 1);
+
+  std::string xml = writeOMEXToStdString(manifest);
+  REQUIRE(xml.find("<omexManifest xmlns=\"http://identifiers.org/combine.specifications/omex-manifest\">") != std::string::npos);
+
+  delete manifest;
 }

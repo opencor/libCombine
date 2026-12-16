@@ -511,9 +511,21 @@ CaOmexManifest::writeXMLNS(LIBSBML_CPP_NAMESPACE_QUALIFIER XMLOutputStream&
 
   if (prefix.empty())
   {
+    // A manifest must always be in the OMEX namespace, so we write it even if
+    // it was not declared (e.g., because the manifest was read with no or an
+    // unknown namespace), keeping its "https" variant if that is what was
+    // declared
+    static const std::string OMEX_XMLNS_L1V1_HTTPS =
+      "https://identifiers.org/combine.specifications/omex-manifest";
+
     const LIBSBML_CPP_NAMESPACE_QUALIFIER XMLNamespaces* thisxmlns =
       getNamespaces();
-    if (thisxmlns && thisxmlns->hasURI(OMEX_XMLNS_L1V1))
+    if (thisxmlns && !thisxmlns->hasURI(OMEX_XMLNS_L1V1)
+        && thisxmlns->hasURI(OMEX_XMLNS_L1V1_HTTPS))
+    {
+      xmlns.add(OMEX_XMLNS_L1V1_HTTPS, prefix);
+    }
+    else
     {
       xmlns.add(OMEX_XMLNS_L1V1, prefix);
     }
